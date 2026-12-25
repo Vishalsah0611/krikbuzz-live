@@ -392,7 +392,28 @@
       }
     }
   </style>
-  <header>
+  <style>
+  /* stop sideways scrolling */
+  .pick { min-width: 0; }
+  .pick label { position: relative; }
+  input.r { width: 1px; height: 1px; margin: 0; padding: 0; }
+  header, main, section { min-width: 0; }
+  @media (min-width: 900px) {
+    body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+</style>
+<style>
+  .tabs { display: flex; gap: 0.5rem; margin-bottom: 0.8rem; }
+  .tabs button { flex: 1; }
+  .tabs [aria-pressed="true"] { border: 2px solid var(--accent); color: var(--accent); }
+  #abtn { width: 100%; }
+  #amsg { font-weight: 600; }
+</style>
+<style>
+  .av { display: inline-grid; place-items: center; flex: none; width: 2.4rem; height: 2.4rem; border-radius: 50%; color: #fff; font-weight: 600; }
+  #hello { display: flex; align-items: center; gap: 0.6rem; }
+</style>
+<header>
     <p class="top">
       <span>🏏 Krikbuzz Live</span
       ><span id="status" role="status">Connecting…</span>
@@ -469,28 +490,19 @@
       <p id="answer" aria-live="polite"></p>
     </section>
     <section data-t="me" hidden>
-      <h2>Your account</h2>
-      <form id="authf">
-        <input
-          id="name"
-          aria-label="Name"
-          placeholder="Name (for sign up)"
-        /><input
-          id="email"
-          type="email"
-          aria-label="Email"
-          placeholder="Email"
-          required
-        /><input
-          id="password"
-          type="password"
-          aria-label="Password"
-          placeholder="Password"
-          required
-        /><button class="go" value="login">Log in</button>
-        <button value="signup">Sign up</button>
-      </form>
-    </section>
+  <div id="guest">
+    <div class="tabs"><button type="button" id="tabLogin" aria-pressed="true">Login</button><button type="button" id="tabSignup" aria-pressed="false">Sign up</button></div>
+    <h2 id="atitle">Login to your account</h2>
+    <form id="authf">
+      <input id="name" aria-label="Name" placeholder="Your name" hidden />
+      <input id="email" type="email" aria-label="Email" placeholder="Email" required />
+      <input id="password" type="password" aria-label="Password" placeholder="Password (6+ characters)" required />
+      <button class="go" id="abtn">Login</button>
+    </form>
+  </div>
+  <div id="member" hidden><h2 id="hello"></h2><p>You can now predict, chat and ask questions.</p><button type="button" id="logout">Logout</button></div>
+  <p id="amsg" role="status"></p>
+</section>
   </main>
   <nav aria-label="Sections">
     <button data-go="live" aria-pressed="true">Live</button
@@ -586,18 +598,53 @@
         setTimeout(connect, 1500);
       };
     }
-    $("authf").onsubmit = async (e) => {
-      e.preventDefault();
-      const d = await call("/api/auth/" + e.submitter.value, {
-        name: $("name").value,
-        email: $("email").value,
-        password: $("password").value,
-      });
-      if (d) {
-        token = d.token;
-        $("note").textContent = "Logged in as " + d.user.name;
-      }
+    let mode = 'login';
+    const setMode = (m) => {
+      mode = m;
+      const signup = m === 'signup';
+      $('tabLogin').setAttribute('aria-pressed', !signup);
+      $('tabSignup').setAttribute('aria-pressed', signup);
+      $('name').hidden = !signup;
+      $('name').required = signup;
+      $('atitle').textContent = signup ? 'Create a new account' : 'Login to your account';
+      $('abtn').textContent = signup ? 'Create account' : 'Login';
+      $('amsg').textContent = '';
     };
+    const setUser = (name) => {
+      $('guest').hidden = !!name;
+      $('member').hidden = !name;
+      $('hello').textContent = name ? '✅ Logged in as ' + name : '';
+      if (name) $('hello').prepend(avatar(name));
+    };
+    $('tabLogin').onclick = () => setMode('login');
+    $('tabSignup').onclick = () => setMode('signup');
+    $('authf').onsubmit = async (e) => {
+      e.preventDefault();
+      $('abtn').disabled = true;
+      $('amsg').textContent = 'Please wait…';
+      const d = await call('/api/auth/' + mode, { name: $('name').value, email: $('email').value, password: $('password').value });
+      $('abtn').disabled = false;
+      if (!d) {
+        $('amsg').textContent = '❌ ' + ($('note').textContent || 'Something went wrong');
+        return;
+      }
+      token = d.token;
+      try { localStorage.setItem('kb', JSON.stringify({ token, name: d.user.name })); } catch {}
+      setUser(d.user.name);
+      $('amsg').textContent = mode === 'signup' ? '🎉 Account created successfully!' : '🎉 Login successful!';
+      $('authf').reset();
+    };
+    $('logout').onclick = () => {
+      token = '';
+      try { localStorage.removeItem('kb'); } catch {}
+      setUser('');
+      setMode('login');
+      $('amsg').textContent = 'You have logged out.';
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem('kb'));
+      if (saved) { token = saved.token; setUser(saved.name); }
+    } catch {}
     $("predict").onclick = async () => {
       if (!cur) return;
       let innings = cur.innings,
@@ -653,5 +700,21 @@
             .forEach((x) => (x.hidden = x.dataset.t !== b.dataset.go));
         }),
     );
-  </script>
+  
+    // coloured circle with the first letter; the same name always gets the same colour
+    function avatar(name) {
+      const e = document.createElement('span');
+      e.className = 'av';
+      e.setAttribute('aria-hidden', 'true');
+      e.textContent = (name.trim()[0] || '?').toUpperCase();
+      const hue = [...name].reduce((n, c) => n + c.charCodeAt(0) * 37, 0) % 360;
+      e.style.background = `hsl(${hue} 65% 42%)`;
+      return e;
+    }
+    for (const id of ['chat', 'board']) {
+      new MutationObserver((changes) =>
+        changes.forEach((c) => c.addedNodes.forEach((n) => n.tagName === 'LI' && n.prepend(avatar(n.textContent.split(':')[0])))),
+      ).observe($(id), { childList: true });
+    }
+</script>
 </html>
