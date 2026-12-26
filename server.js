@@ -24,6 +24,8 @@ const users = db.collection('users'),
   chats = db.collection('chat');
 await users.createIndex({ email: 1 }, { unique: true });
 await balls.createIndex({ match: 1, seq: 1 }, { unique: true });
+// balls older than 2 days are deleted, so free storage does not fill up
+await balls.createIndex({ at: 1 }, { expireAfterSeconds: 172800 });
 await preds.createIndex(
   { userId: 1, match: 1, loop: 1, innings: 1, over: 1 },
   { unique: true },
@@ -114,7 +116,7 @@ async function bowl() {
   const b = { ...nextBall(last), type: 'ball', seq: (last?.seq || 0) + 1 };
   last = b; // set before any await: this locks predictions
   try {
-    await balls.insertOne({ match: M, seq: b.seq, data: b });
+    await balls.insertOne({ match: M, seq: b.seq, data: b, at: new Date() });
   } catch (e) {
     last = (await ballsSince(M, 0)).at(-1) || null;
     throw e;
@@ -131,13 +133,23 @@ const tick = () => {
   chain = p.catch(console.error);
   return p;
 };
+// one AI line is reused for the same batter, bowler and outcome, to save the free quota
+const lines = new Map();
+let lastCall = 0;
 async function comment(b) {
   const { batter, bowler, runsOnBall, wicket, wide } = b;
-  const line = await llm(
-    'Write one short cricket commentary line using only the given data. Never write any digits or invent facts.',
-    JSON.stringify({ batter, bowler, runsOnBall, wicket, wide }),
-  );
-  if (!line || /\d/.test(line)) return; // template line stays
+  const facts = JSON.stringify({ batter, bowler, runsOnBall, wicket, wide });
+  let line = lines.get(facts);
+  if (!line) {
+    if (!wss.clients.size || Date.now() - lastCall < 4000) return; // template line stays
+    lastCall = Date.now();
+    line = await llm(
+      'Write one short cricket commentary line using only the given data. Never write any digits or invent facts.',
+      facts,
+    );
+    if (!line || /\d/.test(line)) return;
+    lines.set(facts, line);
+  }
   await balls
     .updateOne({ match: M, seq: b.seq }, { $set: { 'data.commentary': line } })
     .catch(console.error);
