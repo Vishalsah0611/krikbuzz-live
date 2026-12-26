@@ -118,7 +118,8 @@ async function bowl() {
   try {
     await balls.insertOne({ match: M, seq: b.seq, data: b, at: new Date() });
   } catch (e) {
-    last = (await ballsSince(M, 0)).at(-1) || null;
+    last =
+      (await balls.findOne({ match: M }, { sort: { seq: -1 } }))?.data || null;
     throw e;
   }
   broadcast(b);
@@ -141,7 +142,7 @@ async function comment(b) {
   const facts = JSON.stringify({ batter, bowler, runsOnBall, wicket, wide });
   let line = lines.get(facts);
   if (!line) {
-    if (!wss.clients.size || Date.now() - lastCall < 4000) return; // template line stays
+    if (!wss.clients.size || Date.now() - lastCall < 15000) return; // template line stays
     lastCall = Date.now();
     line = await llm(
       'Write one short cricket commentary line using only the given data. Never write any digits or invent facts.',

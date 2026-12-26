@@ -1,7 +1,8 @@
 const { LLM_URL, LLM_KEY, LLM_MODEL } = process.env;
-
+// after a rate limit (429), stop calling for a while
+let pausedUntil = 0;
 export async function llm(system, user) {
-  if (!LLM_KEY) return null;
+  if (!LLM_KEY || Date.now() < pausedUntil) return null;
   try {
     const r = await fetch(LLM_URL, {
       method: 'POST',
@@ -13,7 +14,7 @@ export async function llm(system, user) {
       body: JSON.stringify({
         model: LLM_MODEL,
         temperature: 0.4,
-        max_tokens: 500,
+        max_tokens: 200,
         // gpt-oss models think first; keep that short
         ...(LLM_MODEL?.includes('gpt-oss') && { reasoning_effort: 'low' }),
         messages: [
@@ -24,6 +25,10 @@ export async function llm(system, user) {
     });
     if (!r.ok) {
       console.error('LLM error', r.status);
+      if (r.status === 429) {
+        const seconds = Number(r.headers.get('retry-after')) || 60;
+        pausedUntil = Date.now() + seconds * 1000;
+      }
       return null;
     }
     return (await r.json()).choices[0].message.content?.trim() || null;
