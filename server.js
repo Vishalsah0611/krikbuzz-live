@@ -114,6 +114,7 @@ async function score(b) {
 }
 async function bowl() {
   const b = { ...nextBall(last), type: 'ball', seq: (last?.seq || 0) + 1 };
+  addCommentary(b);
   last = b; // set before any await: this locks predictions
   try {
     await balls.insertOne({ match: M, seq: b.seq, data: b, at: new Date() });
@@ -124,7 +125,10 @@ async function bowl() {
   }
   broadcast(b);
   if (b.overDone) await score(b);
-  comment(b);
+  loadLines().catch((e) => {
+    loading = false;
+    console.error(e);
+  });
   if (b.inningsOver) summary(b).catch(console.error);
   return b;
 }
@@ -134,27 +138,44 @@ const tick = () => {
   chain = p.catch(console.error);
   return p;
 };
-// one AI line is reused for the same batter, bowler and outcome, to save the free quota
-const lines = new Map();
-let lastCall = 0;
-async function comment(b) {
-  const { batter, bowler, runsOnBall, wicket, wide } = b;
-  const facts = JSON.stringify({ batter, bowler, runsOnBall, wicket, wide });
-  let line = lines.get(facts);
-  if (!line) {
-    if (!wss.clients.size || Date.now() - lastCall < 15000) return; // template line stays
-    lastCall = Date.now();
-    line = await llm(
-      'Write one short cricket commentary line using only the given data. Never write any digits or invent facts.',
-      facts,
-    );
-    if (!line || /\d/.test(line)) return;
-    lines.set(facts, line);
+// AI writes a set of lines once; they are saved and reused, so every ball gets one
+// without using up the free quota. Code fills in the names from the ball data.
+const commentaryLines = db.collection('commentary');
+let pool = (await commentaryLines.findOne({ _id: M }))?.pool || null;
+const outcomeOf = (b) => (b.wide ? 'wide' : b.wicket ? 'wicket' : `run${b.runsOnBall}`);
+const OUTCOMES = ['run0', 'run1', 'run2', 'run4', 'run6', 'wicket', 'wide'];
+let loading = false;
+let nextTry = 0;
+async function loadLines() {
+  if (pool || loading || Date.now() < nextTry) return;
+  loading = true;
+  nextTry = Date.now() + 60000;
+  const text = await llm(
+    'Write cricket commentary. Output only lines in the form outcome|sentence. ' +
+      'Outcomes: run0 (no run), run1 (single), run2 (two), run4 (boundary four), run6 (six), wicket (batter out), wide. ' +
+      'Write four different short lines for each outcome. Use {bowler} and {batter} instead of names. Never write digits.',
+    'Write the lines.',
+    2000,
+    30000,
+  );
+  const next = {};
+  for (const row of (text || '').split('\n')) {
+    const [key, line] = row.split('|').map((x) => x?.trim());
+    if (OUTCOMES.includes(key) && line && !/\d/.test(line)) (next[key] ||= []).push(line);
   }
-  await balls
-    .updateOne({ match: M, seq: b.seq }, { $set: { 'data.commentary': line } })
-    .catch(console.error);
-  broadcast({ type: 'commentary', seq: b.seq, text: line });
+  if (OUTCOMES.every((key) => next[key])) {
+    pool = next;
+    await commentaryLines.updateOne({ _id: M }, { $set: { pool } }, { upsert: true });
+    console.log('AI commentary lines ready');
+  }
+  loading = false;
+}
+function addCommentary(b) {
+  const choices = pool?.[outcomeOf(b)];
+  if (!choices) return; // template line until the AI lines are ready
+  b.commentary = choices[b.seq % choices.length]
+    .replaceAll('{batter}', b.batter)
+    .replaceAll('{bowler}', b.bowler);
 }
 
 async function summary(b) {
